@@ -73,6 +73,7 @@ curl -fsS http://127.0.0.1:8501/_stcore/health   # ok
 | `AT_ENV` | `local` | 배포 환경 `local`·`dev`·`prod`. dev·prod 는 `AT_MARKET_SOURCE=db` 필수 + DB 이름이 `_dev`·`_prod` 로 끝나야 기동(6절). local 은 `_prod` DB 거부 |
 | `AT_MARKET_SOURCE` | `parquet` | 시세(1분봉) 소스 `parquet`·`db` — `at backtest`·화면 1분봉·커버리지 카드. **판정 경로(`backtest/run.py`·`run_c1.py`)는 늘 parquet** |
 | `AT_MARKET_DB_URL` | (빈값) | 시세 DB SQLAlchemy URL `mysql+pymysql://USER:PASS@HOST:3306/DB`. 비밀번호가 들어가므로 `.env` 에만 두고 로그에는 DB 이름만 찍는다 |
+| `AT_ETF_DB_URL` | (빈값) | AI 백테스트 ETF 일봉(`prices_daily`) DB. SQLite 파일 경로(예 `../MiroFishTrader/shared/prices.db`) 또는 DB URL. 비면 `AT_MARKET_DB_URL` → (local) 형제 MiroFishTrader `shared/prices.db` 자동. **SQLite 는 local 전용**이고 늘 읽기 전용으로 연다 |
 | `AT_AIBT_CONFIG` | `config/aibt.json` | "AI 백테스트" 사용자 세팅(기본 자본·선호·전략 프리셋). 사용자 값이라 **커밋 금지**(`.gitignore`). 예시는 `config/aibt.example.json` |
 | `AT_AI_PROVIDER` | `auto` | "AI 백테스트" 번역 공급자. `auto` 는 무료(`OPENROUTER_API_KEY`)를 먼저 쓰고 없으면 유료(`ANTHROPIC_API_KEY`). `openrouter_free`·`anthropic` 으로 고정할 수 있다 |
 | `AT_AI_FREE_MODEL` | `openrouter/free` | 무료 공급자 모델. `openrouter/free`(무료 라우터) 또는 명시적 `제공자/모델:free` 만 허용하고, 요청에 가격 상한 0·폴백 금지를 걸어 유료 전환을 막는다 |
@@ -111,4 +112,5 @@ CI(`.github/workflows/ci.yml`)가 push 마다 같은 잠금으로 ubuntu(배포 
 2. `.env`: `AT_ENV=dev`, `AT_MARKET_SOURCE=db`, `AT_MARKET_DB_URL=mysql+pymysql://at:<비번>@<호스트>:3306/market_dev`. 같은 호스트의 MySQL 을 컨테이너에서 쓰면 호스트는 `host.docker.internal`.
 3. 적재(parquet 이 있는 곳에서 한 번): `python -m src.marketdata.sync` — 기본 표본 2018-03-01~2021-12-31 만, 월마다 다시 읽어 parquet 과 완전 일치 검증. OOS(2022~) 구간은 거부한다.
 4. 의존성: `uv sync --extra db`(이미지에는 포함). 플랫폼 상태 저장소는 여전히 SQLite(`AT_STORE_PATH`, named volume) — 환경별로 볼륨이 따로라 섞이지 않는다.
+5. ETF 일봉(AI 백테스트): 서버는 `AT_MARKET_DB_URL` 의 `prices_daily`(MiroFishTrader `--mysql` 동기화)를 읽는다. 로컬 PC 는 MySQL 없이 MiroFishTrader 의 SQLite 원본을 바로 읽을 수 있다 — `AT_ETF_DB_URL=../MiroFishTrader/shared/prices.db`(상대 경로는 AgentTrading 저장소 폴더 기준) 또는 `AT_ETF_DB_URL`·`AT_MARKET_DB_URL` 이 둘 다 비면 형제 폴더를 자동으로 찾는다. 컨테이너 안에서는 호스트 파일이 보이지 않으므로 SQLite 는 쓰지 않는다.
 

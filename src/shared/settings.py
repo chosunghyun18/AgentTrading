@@ -26,6 +26,9 @@ ENV_FILE = ROOT / ".env"
 MODES = ("backtest", "shadow", "paper", "live")
 ENVS = ("local", "dev", "prod")
 MARKET_SOURCES = ("parquet", "db")
+# 형제 레포 MiroFishTrader 의 가격 이력(`src/sources/price_history.py` 가 적재). ETF 설정이 하나도 없고 local 일 때만 자동 사용.
+MIROFISH_PRICES_DB = ROOT.parent / "MiroFishTrader" / "shared" / "prices.db"
+_SQLITE_UNSAFE = frozenset("?#%")  # SQLite URI 에서 경로를 자르거나 다시 디코딩되는 글자 — 읽기 전용이 풀릴 수 있어 거부
 MODE_ALIASES = {"demo": "paper"}  # 기존 state.json·감사 로그·콘솔 코드의 "demo"(Bybit demo trading) = paper
 LOOPBACK_NAMES = frozenset({"localhost"})
 TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
@@ -49,6 +52,8 @@ VARS: dict[str, tuple[str, str]] = {
     "AT_ENV": ("local", "배포 환경 local·dev·prod. dev·prod 는 시세 DB 필수 + DB 이름에 `_dev`·`_prod` 꼬리표 필수"),
     "AT_MARKET_SOURCE": ("parquet", "시세(1분봉·펀딩) 읽기 소스 parquet·db — 판정 경로(`backtest/run.py`·`run_c1.py`)는 늘 parquet"),
     "AT_MARKET_DB_URL": ("", "시세 DB SQLAlchemy URL(예 mysql+pymysql://at:***@127.0.0.1:3306/market). 비밀번호 포함 → .env 에만"),
+    "AT_ETF_DB_URL": ("", "ETF 일봉(`prices_daily`) DB — SQLAlchemy URL 또는 SQLite 파일 경로(로컬 전용, 늘 읽기 전용으로 연다). "
+                          "비면 AT_MARKET_DB_URL → (local) ../MiroFishTrader/shared/prices.db 순"),
     "AT_AIBT_CONFIG": (str(ROOT / "config" / "aibt.json"), "AI 백테스트 사용자 세팅 파일(기본값·선호·프리셋). 화면은 읽기만 하고 사용자가 직접 편집한다"),
     "AT_AI_PROVIDER": ("auto", "AI 백테스트 번역 공급자 auto·openrouter_free·anthropic. auto 는 무료(OPENROUTER_API_KEY)를 먼저 쓰고 없으면 유료(ANTHROPIC_API_KEY)"),
     "AT_AI_FREE_MODEL": ("openrouter/free", "무료 공급자 모델 — openrouter/free(무료 라우터) 또는 명시적 '제공자/모델:free'. 유료 모델은 거부한다"),
@@ -153,12 +158,52 @@ def _check_db_env(env: str, url: str) -> None:
         raise ValueError(f"AT_ENV={env} 의 시세 DB 이름은 '_{env}' 로 끝나야 한다: {db_name(url)!r}")
 
 
+def is_sqlite(url: str) -> bool:
+    return url.split(":", 1)[0].split("+", 1)[0].lower() == "sqlite"
+
+
+def sqlite_url(p: str | Path) -> str:
+    """SQLite 파일 경로 → 정규 URL `sqlite:///<절대경로>`(쿼리 없음 — 읽기 전용은 `aibt.etf` 가 강제한다).
+    상대 경로는 실행 폴더가 아니라 **저장소 루트(`ROOT`) 기준** — 화면·CLI 를 어디서 띄워도 같은 파일을 가리킨다."""
+    path = Path(p).expanduser()
+    path = (path if path.is_absolute() else ROOT / path).resolve()
+    if _SQLITE_UNSAFE & set(str(path)):
+        raise ValueError(f"SQLite 경로에 ? # % 는 쓸 수 없다(읽기 전용 URI 가 깨진다): {path.name!r}")
+    if path.is_dir():
+        raise ValueError(f"SQLite 경로가 폴더다: {path.name!r}")
+    return f"sqlite:///{path}"
+
+
+def sqlite_path(url: str) -> Path:
+    """`sqlite[+드라이버]:///경로[?쿼리]` → 절대 경로. 메모리 DB 는 ValueError."""
+    rest = url.split(":", 1)[1]
+    if not rest.startswith("///"):
+        raise ValueError("SQLite URL 은 sqlite:///경로 형식이어야 한다")
+    db = rest[3:].split("?", 1)[0]
+    if db in ("", ":memory:"):
+        raise ValueError("SQLite 메모리 DB 는 ETF 시세로 쓸 수 없다")
+    return Path(sqlite_url(db)[len("sqlite:///"):])
+
+
 def etf_db_url() -> str:
-    """ETF 일봉(`prices_daily`) 을 읽을 시세 DB URL. `AT_MARKET_SOURCE`(1분봉 소스)와 무관하게 `AT_MARKET_DB_URL` 을
-    `market_source()` 와 같은 환경·이름 규칙으로 검사해 돌려준다. 비어 있으면 "" (호출자가 설정 안내)."""
-    env, url = get("AT_ENV").lower(), get("AT_MARKET_DB_URL")
+    """ETF 일봉(`prices_daily`) 을 읽을 DB URL. 순서: `AT_ETF_DB_URL`(URL 또는 SQLite 경로) → `AT_MARKET_DB_URL` →
+    (local 이고 파일이 있을 때) 형제 MiroFishTrader `shared/prices.db`. 셋 다 없으면 "" (호출자가 설정 안내).
+
+    - SQLite 는 local 전용이고 `sqlite:///<절대경로>` 로 정규화해 돌려준다(읽기 전용 연결은 `aibt.etf`).
+    - 그 밖의 URL 은 `market_source()` 와 같은 환경·이름 규칙으로 검사한다. `AT_MARKET_SOURCE`(1분봉 소스)와 무관."""
+    env = get("AT_ENV").lower()
     if env not in ENVS:
         raise ValueError(f"AT_ENV 는 {ENVS} 중 하나: {env!r}")
+    raw = get("AT_ETF_DB_URL") or get("AT_MARKET_DB_URL")
+    if not raw:
+        if env == "local" and MIROFISH_PRICES_DB.is_file():
+            return sqlite_url(MIROFISH_PRICES_DB)
+        return ""
+    url = raw if "://" in raw else sqlite_url(raw)
+    if is_sqlite(url):
+        if env != "local":
+            raise ValueError(f"AT_ENV={env} 에서는 SQLite ETF DB 를 쓸 수 없다(로컬 전용) — 시세 DB URL 을 쓴다")
+        return sqlite_url(sqlite_path(url))
     _check_db_env(env, url)
     return url
 

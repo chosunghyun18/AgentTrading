@@ -30,13 +30,14 @@ common.setup("AI 백테스트")
 
 
 @st.cache_data(show_spinner=False, ttl=600)
-def _catalog(url: str) -> dict:
+def _catalog(url: str, version: int) -> dict:
+    """`version`(SQLite 파일 수정 시각)을 키에 넣어 MiroFishTrader 가 다시 적재하면 새로 읽는다."""
     return etf.catalog(url)
 
 
 @st.cache_data(show_spinner=False, max_entries=32)
-def _run(spec_json: str, url: str) -> etf.Result:
-    sp = spec_mod.validate(json.loads(spec_json), _catalog(url))
+def _run(spec_json: str, url: str, version: int) -> etf.Result:
+    sp = spec_mod.validate(json.loads(spec_json), _catalog(url, version))
     return etf.run(sp, etf.load_prices(url, sp.symbols))
 
 
@@ -73,15 +74,21 @@ except ValueError as e:
     st.error(f"시세 DB 설정 오류: {e}")
     st.stop()
 if not url:
-    st.info("시세 DB(`AT_MARKET_DB_URL`)가 비어 있어 ETF 일봉을 읽을 수 없다. DEPLOY.md 6절대로 설정한다.")
+    st.info("ETF 일봉 DB 가 없다. `AT_ETF_DB_URL`(SQLite 파일 경로 또는 DB URL) 또는 `AT_MARKET_DB_URL` 을 설정하거나, "
+            "MiroFishTrader `python3 -m src.sources.price_history` 로 `../MiroFishTrader/shared/prices.db` 를 만든다"
+            "(DEPLOY.md 6절).")
     st.stop()
+src_label = f"SQLite `{settings.sqlite_path(url).name}`" if settings.is_sqlite(url) else f"DB `{settings.db_name(url)}`"
+version = etf.data_version(url)
 try:
-    catalog = _catalog(url)
+    catalog = _catalog(url, version)
 except Exception as e:  # 접속 실패·테이블 없음 — 사유만 보인다(URL 의 비밀번호는 메시지에 없다)
-    st.error(f"시세 DB 를 읽지 못했다: {type(e).__name__}")
+    hint = " — 파일이 없거나 열 수 없다" if version == -1 else ""
+    st.error(f"시세 DB({src_label})를 읽지 못했다: {type(e).__name__}{hint}")
     st.stop()
 if not catalog:
-    st.info("`prices_daily` 가 비어 있다. MiroFishTrader `python3 -m src.sources.price_history --mysql` 로 적재한다.")
+    st.info(f"{src_label} 의 `prices_daily` 가 비어 있다. MiroFishTrader `python3 -m src.sources.price_history` 로 적재한다"
+            "(MySQL 이면 `--mysql`).")
     st.stop()
 
 # ── 사용자 세팅 파일 ─────────────────────────────────────────────────────────────────────────────
@@ -107,7 +114,7 @@ ss.setdefault("ai_usage", [])
 ai_on = llm.available()
 st_status = llm.status()
 span = f"{min(a for a, _ in catalog.values())} ~ {max(b for _, b in catalog.values())}"
-line = [f"종목 {' · '.join(sorted(catalog))} · {span}",
+line = [f"종목 {' · '.join(sorted(catalog))} · {span} ({src_label})",
         f"AI {st_status['label']}" if ai_on else "AI 꺼짐",
         f"세팅 `{cfg_show}`" + ("" if cfg.exists else " (없음)")]
 if cfg.presets:
@@ -206,7 +213,7 @@ if prompt:
 if not ss["ai_result_key"]:
     st.stop()
 try:
-    res = _run(ss["ai_result_key"], url)
+    res = _run(ss["ai_result_key"], url, version)
 except (ValueError, spec_mod.SpecError) as e:
     st.error(f"실행할 수 없다: {e}")
     st.stop()

@@ -234,3 +234,26 @@ def test_config_path_shown_is_not_absolute_user_path(env):
     at = run_page()
     shown = "\n".join(c.value for c in at.caption)
     assert str(cfgmod.ROOT) not in shown  # tmp 경로는 저장소 밖이라 그대로지만 ROOT 접두는 없어야 한다
+
+
+# ── SQLite 원본(MiroFishTrader prices.db) ───────────────────────────────────────────────────────
+
+def test_page_reads_sibling_mirofish_sqlite_without_any_db_setting(tmp_path, monkeypatch):
+    """ETF·시세 DB 설정이 모두 비어도 형제 MiroFishTrader `prices.db` 를 찾아 읽기 전용으로 돈다."""
+    db = tmp_path / "prices.db"
+    fx.etf_like(db)
+    monkeypatch.setattr(settings, "MIROFISH_PRICES_DB", db)
+    monkeypatch.setenv("AT_AIBT_CONFIG", str(tmp_path / "aibt.json"))
+    monkeypatch.setattr(llm, "available", lambda: False)
+    settings.reload()
+    at = run_page()
+    shown = "\n".join(c.value for c in at.caption)
+    assert "SQLite `prices.db`" in shown and "QQQ" in shown and not at.error
+
+
+def test_missing_sqlite_file_shows_reason(tmp_path, monkeypatch):
+    monkeypatch.setenv("AT_ETF_DB_URL", str(tmp_path / "없음.db"))
+    settings.reload()
+    at = run_page()
+    assert any("파일이 없거나 열 수 없다" in e.value for e in at.error)
+    assert not (tmp_path / "없음.db").exists()

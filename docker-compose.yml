@@ -18,6 +18,7 @@ services:
       AT_ENV: "${AT_ENV:-local}"
       AT_MARKET_SOURCE: "${AT_MARKET_SOURCE:-parquet}"
       AT_MARKET_DB_URL: "${AT_MARKET_DB_URL:-}"
+      AT_ETF_DB_URL: "${AT_ETF_DB_URL:-}"   # 컨테이너 안 경로여야 한다 — 호스트의 SQLite 파일은 마운트하지 않으면 보이지 않는다
     extra_hosts:
       - "host.docker.internal:host-gateway"   # Linux 서버에서도 host.docker.internal 이 풀리게
     volumes:

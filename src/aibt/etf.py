@@ -7,29 +7,56 @@
 - 지표는 **단위가치 지수(TWR, 시작 1.0)** 로 — 일 수익률 = (오늘 평가액 − 오늘 납입) / 어제 평가액 − 1. 적립금이 낙폭·CAGR 을
   가리지 않는다. 총납입 대비 배수는 따로 준다.
 
+    url = settings.etf_db_url()                   # MySQL URL 또는 SQLite(MiroFishTrader prices.db) — 늘 읽기 전용
     prices = load_prices(url, spec.symbols)      # DataFrame[date × symbol] adj_close
     res = run(spec, prices)                       # Result
 """
 
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import dataclass, field
 from datetime import date
+from functools import lru_cache
 
 import numpy as np
 import pandas as pd
-from sqlalchemy import text
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import Engine
+from sqlalchemy.pool import NullPool
 
 from src.aibt.spec import Spec
 from src.marketdata.db import engine
+from src.shared import settings
 
 TRADING_DAYS = 252
+
+
+@lru_cache(maxsize=4)
+def _engine(url: str) -> Engine:
+    """SQLite 는 URL 의 쿼리와 무관하게 **읽기 전용**(`mode=ro` URI)으로 연다 — 파일이 없으면 새로 만들지 않고 오류.
+    경로는 `Path.as_uri()` 로 퍼센트 인코딩해 SQLite 가 자르지 않게 한다. NullPool: 매번 새로 열어 적재 뒤 값을 바로 본다."""
+    if not settings.is_sqlite(url):
+        return engine(url)
+    uri = settings.sqlite_path(url).as_uri() + "?mode=ro"
+    return create_engine("sqlite://", poolclass=NullPool,
+                         creator=lambda: sqlite3.connect(uri, uri=True, check_same_thread=False))
+
+
+def data_version(url: str) -> int:
+    """캐시 키용 — SQLite 는 파일 수정 시각(ns), 그 밖은 0. MiroFishTrader 가 다시 적재하면 화면 캐시가 바뀐다."""
+    if not settings.is_sqlite(url):
+        return 0
+    try:
+        return settings.sqlite_path(url).stat().st_mtime_ns
+    except OSError:
+        return -1
 
 
 def catalog(url: str) -> dict[str, tuple[date, date]]:
     """{종목: (첫날, 끝날)} — `prices_daily` 에 있는 것만."""
     q = text("SELECT symbol, MIN(date) AS first, MAX(date) AS last FROM prices_daily GROUP BY symbol ORDER BY symbol")
-    with engine(url).connect() as con:
+    with _engine(url).connect() as con:
         rows = con.execute(q).all()
     return {r[0]: (pd.Timestamp(r[1]).date(), pd.Timestamp(r[2]).date()) for r in rows}
 
@@ -40,7 +67,7 @@ def load_prices(url: str, symbols: list[str]) -> pd.DataFrame:
         raise ValueError("종목이 없다")
     q = text("SELECT symbol, date, adj_close FROM prices_daily WHERE symbol IN :syms ORDER BY date").bindparams(
         __import__("sqlalchemy").bindparam("syms", expanding=True))
-    with engine(url).connect() as con:
+    with _engine(url).connect() as con:
         df = pd.read_sql(q, con, params={"syms": list(symbols)})
     if df.empty:
         raise ValueError(f"가격 데이터가 없다: {symbols}")
