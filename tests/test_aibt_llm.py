@@ -47,7 +47,7 @@ def test_request_shape_and_result():
     assert kw["output_config"] == {"effort": "low", "format": {"type": "json_schema", "schema": S.SCHEMA}}
     assert kw["betas"] == llm.BETAS and kw["fallbacks"] == "default"
     assert kw["messages"][0]["content"].startswith("사용 가능한 종목") and kw["messages"][0]["content"].endswith("요청: TQQQ 그냥 들고 있기")
-    assert "TQQQ: 2010-02-11" in kw["messages"][0]["content"]
+    assert "TQQQ (나스닥100 3배): 2010-02-11" in kw["messages"][0]["content"]
     assert S.validate(pr.raw, CAT).weights == {"TQQQ": 1.0}
 
 
@@ -222,3 +222,18 @@ def test_free_path_surfaces_cost_violation(monkeypatch):
 def test_free_path_without_key_explains_how_to_get_one():
     pr = llm.parse([{"role": "user", "content": "x"}], CAT, provider="openrouter_free")
     assert pr.raw is None and "OPENROUTER_API_KEY" in pr.error and "openrouter.ai" in pr.error
+
+
+def test_catalog_text_lists_db_symbols_with_notes():
+    """종목 목록은 고정이 아니라 DB 카탈로그에서 — BIL·NVDA 처럼 새로 적재한 종목도 AI 에 보인다."""
+    from datetime import date
+    cat = {"QQQ": (date(2000, 1, 3), date(2026, 11, 27)), "BIL": (date(2007, 5, 30), date(2026, 11, 27)),
+           "ZZZ": (date(2020, 1, 2), date(2026, 11, 27))}
+    txt = llm.catalog_text(cat)
+    assert "- BIL (초단기" in txt and "현금 대용" in txt and "- QQQ (나스닥100 1배): 2000-01-03" in txt
+    assert "- ZZZ: 2020-01-02 ~ 2026-11-27" in txt
+
+
+def test_system_prompt_has_no_hard_coded_catalog():
+    assert "카탈로그: QQQ" not in llm.SYSTEM and "사용 가능한 종목" in llm.SYSTEM
+
